@@ -17,6 +17,10 @@ more trust than the wording it removes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A configured resource server can introspect an API token minted for an OIDC client. With `openid` granted, the issuer mints `aud = [resource, issuer]` so UserInfo accepts the token, and `ConfiguredResourceIntrospectionAccess` refused every non-string `aud`, which made the token inactive to the server it was minted for. Now accepted: a single resource, or exactly that resource followed by this issuer. The issuer alone, several APIs, another issuer and any other shape are still refused.
+
 ## [2.10.1] - 2026-12-02
 
 ### Fixed
