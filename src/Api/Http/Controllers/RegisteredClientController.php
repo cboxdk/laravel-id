@@ -50,7 +50,12 @@ class RegisteredClientController
 
         try {
             // Held to the profile the client registered under, never the current mode.
-            $metadata = $this->registrar->validate($request->json()->all(), $authenticated->registrationProfile() ?? 'mcp');
+            $body = [];
+            foreach ($request->json()->all() as $key => $value) {
+                $body[(string) $key] = $value;
+            }
+
+            $metadata = $this->registrar->validate($body, $authenticated->registrationProfile() ?? 'mcp');
         } catch (InvalidClientMetadata $e) {
             return new JsonResponse(['error' => $e->error, 'error_description' => $e->getMessage()], 400);
         }

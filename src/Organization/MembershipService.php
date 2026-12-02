@@ -19,6 +19,7 @@ use Cbox\Id\Kernel\Tenancy\Scopes\EnvironmentScope;
 use Cbox\Id\Organization\Contracts\Memberships;
 use Cbox\Id\Organization\Enums\MembershipRole;
 use Cbox\Id\Organization\Enums\MembershipStatus;
+use Cbox\Id\Organization\Enums\OrganizationStatus;
 use Cbox\Id\Organization\Exceptions\LastOwner;
 use Cbox\Id\Organization\Exceptions\OwnershipTransferRefused;
 use Cbox\Id\Organization\Models\Environment;
@@ -173,7 +174,10 @@ class MembershipService implements Memberships
                 ->lockForUpdate()
                 ->first();
 
-            if ($membership !== null && $membership->role === MembershipRole::Owner && $this->ownerCount($organizationId) <= 1) {
+            // An archived organization has no way back to protect: its last owner may go,
+            // so erasing a person who once owned one is not refused for ever.
+            if ($membership !== null && $membership->role === MembershipRole::Owner && $this->ownerCount($organizationId) <= 1
+                && ! $this->archived($organizationId)) {
                 throw LastOwner::make($organizationId);
             }
 
@@ -383,6 +387,11 @@ class MembershipService implements Memberships
      * The rows are fetched and counted in PHP rather than with `count()`, because
      * PostgreSQL rejects `FOR UPDATE` alongside an aggregate.
      */
+    private function archived(string $organizationId): bool
+    {
+        return Organization::query()->whereKey($organizationId)->first()?->status === OrganizationStatus::Deleted;
+    }
+
     private function ownerCount(string $organizationId): int
     {
         // Organization bound in the WHERE clause, not left to the tenant scope: under a

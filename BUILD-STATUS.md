@@ -4,6 +4,17 @@ Living record of what is implemented, verified, and pending — built in depende
 "Verified" means: real tests green + PHPStan max clean + Pint clean. Nothing is marked done
 on inspection alone. This file exists so the build is auditable: no hidden gaps.
 
+## Erasing the owner of an archived organization — 2.10.1
+
+`SubjectEraser` and `Memberships::remove()` no longer apply the last-owner guard to an
+archived organization (status `deleted`): it has no way back to protect, and the guard made
+a person who closed their own organization impossible to erase. Live and suspended
+organizations still refuse.
+
+Verified in CI on PHP 8.4 and 8.5 against testbench 10 and 11, and on PostgreSQL 16,
+MySQL 8 and MariaDB 11. The release also makes one Doctor test assert its exit code (it had
+become risky on current Laravel) and gives the client-update registrar string keys.
+
 ## Organization-bound CIBA — 2.10.0
 
 The optional organization-bound contract preserves the requested organization through

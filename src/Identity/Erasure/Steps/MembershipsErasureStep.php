@@ -10,7 +10,9 @@ use Cbox\Id\Identity\ValueObjects\ErasureRequest;
 use Cbox\Id\Identity\ValueObjects\ErasureStepResult;
 use Cbox\Id\Organization\Contracts\Memberships;
 use Cbox\Id\Organization\Enums\MembershipRole;
+use Cbox\Id\Organization\Enums\OrganizationStatus;
 use Cbox\Id\Organization\Models\Invitation;
+use Cbox\Id\Organization\Models\Organization;
 
 /**
  * Every membership, with the role grants each one carries, and every invitation still
@@ -22,7 +24,8 @@ use Cbox\Id\Organization\Models\Invitation;
  *
  * The sole owner of an organization is REFUSED, before anything is removed: an
  * organization nobody owns cannot invite, transfer or archive, and has no way back. The
- * caller transfers ownership first ({@see Memberships::transferOwnership()}).
+ * caller transfers ownership first ({@see Memberships::transferOwnership()}). An archived
+ * organization is the exception: it already has no way back, so it blocks nothing.
  */
 class MembershipsErasureStep implements ErasureStep
 {
@@ -35,6 +38,12 @@ class MembershipsErasureStep implements ErasureStep
         return 'identity.memberships';
     }
 
+    /** Archived: no way back to protect, so its last owner does not block the erasure. */
+    private function archived(string $organizationId): bool
+    {
+        return Organization::query()->whereKey($organizationId)->first()?->status === OrganizationStatus::Deleted;
+    }
+
     public function erase(ErasureRequest $request): ErasureStepResult
     {
         $held = $this->memberships->forUser($request->subjectId);
@@ -42,7 +51,8 @@ class MembershipsErasureStep implements ErasureStep
         $soleOwnerOf = [];
 
         foreach ($held as $membership) {
-            if ($membership->role === MembershipRole::Owner && count($this->memberships->owners($membership->organization_id)) <= 1) {
+            if ($membership->role === MembershipRole::Owner && count($this->memberships->owners($membership->organization_id)) <= 1
+                && ! $this->archived($membership->organization_id)) {
                 $soleOwnerOf[] = $membership->organization_id;
             }
         }
