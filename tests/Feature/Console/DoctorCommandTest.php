@@ -82,9 +82,9 @@ it('counts signing keys per environment, past the environment scope, and names o
     // The doctor runs with NO environment set — the scope that hid every key from it.
     $this->runAsEnvironment($alpha->id, fn () => $keys->activeSigningKey());
 
-    $this->artisan('cbox-id:doctor')->expectsOutputToContain('No active signing key yet in: beta');
+    $this->artisan('cbox-id:doctor')->expectsOutputToContain('No active signing key yet in: beta')->assertSuccessful();
 
     $this->runAsEnvironment($beta->id, fn () => $keys->activeSigningKey());
 
-    $this->artisan('cbox-id:doctor')->expectsOutputToContain('Every environment (2) has an active key');
+    $this->artisan('cbox-id:doctor')->expectsOutputToContain('Every environment (2) has an active key')->assertSuccessful();
 });
