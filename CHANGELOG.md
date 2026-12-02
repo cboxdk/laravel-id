@@ -17,9 +17,12 @@ more trust than the wording it removes.
 
 ## [Unreleased]
 
+## [2.10.1] - 2026-12-02
+
 ### Fixed
 
 - Erasing a person who is the only owner of an ARCHIVED organization is no longer refused, and removing that membership no longer throws `LastOwner`. An archived organization has no way back to protect, so its last owner blocked GDPR erasure for ever; a live or suspended organization still refuses as before.
+- The client-update endpoint (`RegisteredClientController`) hands the registrar string keys, as registration already did. No behavior change; it keeps PHPStan clean on current Laravel.
 
 ## [2.10.0] - 2026-11-27
 
