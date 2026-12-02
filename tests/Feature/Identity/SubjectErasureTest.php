@@ -172,6 +172,18 @@ it('refuses to erase the only owner of an organization, and changes nothing', fu
         ->and(AuditEntry::query()->where('action', 'user.erased')->exists())->toBeFalse();
 })->group('security');
 
+it('erases the only owner of an ARCHIVED organization, and removes that membership', function (): void {
+    $subject = app(Subjects::class)->create('archived.owner@example.test', 'Gone', 'a-strong-unbreached-passphrase');
+    $org = $this->makeOrganization('Closed');
+    app(Memberships::class)->add($org->id, $subject->id, MembershipRole::Owner);
+    app(Organizations::class)->archiveAsOwner($org->id, $subject->id);
+
+    app(SubjectEraser::class)->erase($subject->id);
+
+    expect(User::query()->findOrFail($subject->id)->email)->not->toBe('archived.owner@example.test')
+        ->and(Membership::query()->where('user_id', $subject->id)->exists())->toBeFalse();
+})->group('security');
+
 it('deletes the person from every downstream app over SCIM, whatever the deprovision policy', function (): void {
     $fake = $this->fakeScimClient();
     $connection = $this->registerProvisioningConnection(deprovisionPolicy: DeprovisionPolicy::Deactivate)->connection;
