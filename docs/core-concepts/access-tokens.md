@@ -49,6 +49,50 @@ protocol scopes (`openid`, `profile`, `email`, `offline_access`, `organizations`
 
 A refresh re-mints the scopes and audience the original token was granted, never more.
 
+## Switching organization on refresh
+
+A first-party app can move the person to another of their organizations without a browser
+round trip. This matters most for native apps, where every trip to `/authorize` shows a
+system sign-in sheet. The app adds `organization` to an ordinary refresh:
+
+```http
+POST /oauth/token
+grant_type=refresh_token&client_id=…&refresh_token=…&organization=<organization id>
+```
+
+The response has the same shape as any refresh: a new `access_token`, `id_token` (with
+`openid`), `refresh_token`, `expires_in` and `scope`. The new tokens carry the named
+organization's `org`, `org_name` and `org_role`, plus the app's roles and permissions there.
+Scopes, audience, DPoP binding, `auth_time`, `amr` and `sid` are carried over unchanged.
+The new refresh token stays bound to the new organization, so later refreshes need no
+parameter.
+
+Switching is off until `cbox-id.oauth.organization_switch.enabled` (`CBOX_ID_ORGANIZATION_SWITCH`)
+is on. Discovery says whether it is with `refresh_token_organization_switch_supported`.
+
+| Request | Answer |
+|---|---|
+| `organization` empty or not a string, or switching off | `invalid_request`, token kept |
+| client not first-party, or owned by an organization | `unauthorized_client`, token kept |
+| organization unknown, closed, not the person's through an active membership, or refused by `OrganizationSwitchPolicy` | `invalid_grant`, token kept (one wording for all) |
+| `organization` equal to the token's own | a plain rotation |
+
+**Same family.** The switched token stays in the rotation family of the token it replaced.
+Reuse detection, the 10-second grace window and revocation therefore cover both
+organizations: replaying the old token after the window revokes the switched one too. If a
+switch started a new family, someone who stole a refresh token and switched it first would
+hold a lineage the real holder's replay could no longer revoke. A within-grace replay of the
+same switch returns the same successor. A replay naming another organization is refused,
+because a token has one successor.
+
+Revocation follows the token's current organization. Removing the person from the
+organization they switched into (`withdrawAccess`, or a role change through `revokeForUser`)
+revokes the switched grant. `revoke()` (RFC 7009) revokes the access tokens of every
+organization the family went through.
+
+Bind your own `OrganizationSwitchPolicy` to enforce whatever else your `/authorize` requires
+to enter an organization, such as an SSO mandate. The default adds no conditions.
+
 ## Verifying one
 
 A resource server should check `iss`, the signature against the JWKS, `typ: at+jwt`, `exp`,

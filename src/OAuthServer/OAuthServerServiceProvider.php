@@ -29,6 +29,7 @@ use Cbox\Id\OAuthServer\Contracts\DynamicClientRegistration;
 use Cbox\Id\OAuthServer\Contracts\EndSession;
 use Cbox\Id\OAuthServer\Contracts\LogoutTokenIssuer;
 use Cbox\Id\OAuthServer\Contracts\MetadataDocumentFetcher;
+use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchPolicy;
 use Cbox\Id\OAuthServer\Contracts\ProtectedResources;
 use Cbox\Id\OAuthServer\Contracts\PushedAuthorizationRequests;
 use Cbox\Id\OAuthServer\Contracts\RefreshTokens;
@@ -98,6 +99,7 @@ class OAuthServerServiceProvider extends ServiceProvider
         $this->app->singleton(SupportSessions::class, SupportSessionService::class);
         $this->app->singleton(DynamicClientRegistration::class, DynamicClientRegistrar::class);
         $this->app->singleton(RefreshTokens::class, RefreshTokenService::class);
+        $this->app->singleton(OrganizationSwitchPolicy::class, PermitOrganizationSwitch::class);
         $this->app->singleton(PushedAuthorizationRequests::class, PushedAuthorizationService::class);
         $this->app->singleton(DeviceAuthorization::class, DeviceAuthorizationService::class);
         $this->app->singleton(BackchannelAuthentication::class, CibaAuthenticationService::class);

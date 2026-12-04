@@ -18,6 +18,7 @@ use Cbox\Id\OAuthServer\Contracts\AuthenticationAwareTokenIssuer;
 use Cbox\Id\OAuthServer\Contracts\AuthorizationCodes;
 use Cbox\Id\OAuthServer\Contracts\BackchannelAuthentication;
 use Cbox\Id\OAuthServer\Contracts\DeviceAuthorization;
+use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchingRefreshTokens;
 use Cbox\Id\OAuthServer\Contracts\RefreshTokens;
 use Cbox\Id\OAuthServer\Contracts\SupportSessions;
 use Cbox\Id\OAuthServer\Contracts\TokenExchange;
@@ -37,6 +38,7 @@ use Cbox\Id\OAuthServer\Exceptions\InvalidAudience;
 use Cbox\Id\OAuthServer\Exceptions\InvalidDpopProof;
 use Cbox\Id\OAuthServer\Exceptions\InvalidGrant;
 use Cbox\Id\OAuthServer\Exceptions\InvalidTokenExchange;
+use Cbox\Id\OAuthServer\Exceptions\OrganizationSwitchRefused;
 use Cbox\Id\OAuthServer\Models\Client;
 use Cbox\Id\OAuthServer\Support\AccessTokenLifetime;
 use Cbox\Id\OAuthServer\Support\DynamicGrantPolicy;
@@ -470,11 +472,33 @@ class TokenController
             return $this->error('unauthorized_client', 400);
         }
 
+        // `organization`: switch the grant into another of the person's organizations — the
+        // same parameter, and the same id (`org`), /authorize takes. Present means meant: an
+        // empty or non-string value, or a server that does not switch, is refused rather than
+        // answered with a token for the organization the client is trying to leave.
+        $organization = $request->input('organization');
+
+        if ($request->exists('organization')) {
+            if (! is_string($organization) || $organization === '') {
+                return $this->error('invalid_request', 400, 'The organization parameter must name an organization.');
+            }
+
+            if (! ServerMetadata::organizationSwitchSupported() || ! $this->refreshTokens instanceof OrganizationSwitchingRefreshTokens) {
+                return $this->error('invalid_request', 400, 'This server does not switch organizations on refresh.');
+            }
+        }
+
         try {
             // The requested resource goes IN, so a refresh naming another audience is refused
             // before the presented token is consumed — refusing after rotation would cost
-            // the client its only refresh token for asking a question.
-            $rotated = $this->refreshTokens->rotate($client->client_id, $request->string('refresh_token')->toString(), $dpopJkt, $resource);
+            // the client its only refresh token for asking a question. The organization goes
+            // in for the same reason.
+            $presented = $request->string('refresh_token')->toString();
+            $rotated = is_string($organization) && $this->refreshTokens instanceof OrganizationSwitchingRefreshTokens
+                ? $this->refreshTokens->rotateIntoOrganization($client->client_id, $presented, $organization, $dpopJkt, $resource)
+                : $this->refreshTokens->rotate($client->client_id, $presented, $dpopJkt, $resource);
+        } catch (OrganizationSwitchRefused $e) {
+            return $this->error($e->error, 400, $e->getMessage());
         } catch (InvalidGrant $e) {
             // The reason already exists on the exception; discarding it collapsed
             // expired-code, wrong-redirect_uri, PKCE-mismatch, replayed-code and

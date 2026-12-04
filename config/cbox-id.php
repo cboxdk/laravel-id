@@ -819,6 +819,19 @@ return [
         'require_par' => env('CBOX_ID_REQUIRE_PAR', false),
 
         /*
+         * Organization switching on refresh: a first-party, platform-owned app (a native
+         * app above all, where every trip to /authorize shows a system sheet) sends
+         * `organization=<id>` with `grant_type=refresh_token` and gets tokens for another
+         * organization the person is an active member of, with no browser. Off by default.
+         * Before turning it on, bind an `OrganizationSwitchPolicy` that enforces whatever
+         * else your /authorize requires to enter an organization (an SSO mandate, say).
+         * Advertised as `refresh_token_organization_switch_supported` in discovery.
+         */
+        'organization_switch' => [
+            'enabled' => (bool) env('CBOX_ID_ORGANIZATION_SWITCH', false),
+        ],
+
+        /*
          * OpenID Connect CIBA (Client-Initiated Backchannel Authentication), poll
          * mode — the human-in-the-loop approval grant for autonomous / AI agents.
          * `ttl_seconds` is the approval window (and the ceiling on a client's
