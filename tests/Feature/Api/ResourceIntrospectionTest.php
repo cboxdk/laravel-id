@@ -2,12 +2,14 @@
 
 declare(strict_types=1);
 
+use Cbox\Id\Api\Contracts\ResourceIntrospectionAccess;
 use Cbox\Id\Identity\Enums\UserStatus;
 use Cbox\Id\Identity\Models\User;
 use Cbox\Id\Kernel\Tenancy\Contracts\EnvironmentContext;
 use Cbox\Id\Kernel\Tenancy\Contracts\IssuerResolver;
 use Cbox\Id\OAuthServer\Contracts\TokenIntrospector;
 use Cbox\Id\OAuthServer\Contracts\TokenIssuer;
+use Cbox\Id\OAuthServer\ValueObjects\Introspection;
 use Cbox\Id\Organization\Contracts\Memberships;
 use Cbox\Id\Organization\Enums\MembershipRole;
 use Cbox\Id\Organization\Enums\MembershipStatus;
@@ -127,3 +129,61 @@ it('does not let a resource grant cross the environment boundary', function (): 
     $this->postJson('/oauth/introspect', array_replace($this->requestBody, ['token' => $foreign]))
         ->assertExactJson(['active' => false]);
 });
+
+/*
+ * AN OIDC CLIENT'S API TOKEN IS READABLE BY ITS OWN RESOURCE SERVER.
+ *
+ * A grant that carries `openid` is audienced to the API AND the issuer, so UserInfo accepts
+ * the same token. The policy only read a single-string `aud`, so every API token held by
+ * a sign-in client — Cbox Sites iOS calling api.cboxsites.com — introspected as inactive
+ * to the one server it was minted for.
+ */
+it('lets the granted resource server read a token minted with openid and an API scope', function (): void {
+    $product = $this->makeClient(['openid', 'domains:read']);
+    $issued = app(TokenIssuer::class)->issueForUser(
+        $product->client, 'user-one', $this->org->id, ['openid', 'domains:read'], $this->resource,
+    );
+    $issuer = app(IssuerResolver::class)->issuer();
+
+    $this->postJson('/oauth/introspect', array_replace($this->requestBody, ['token' => $issued->token]))
+        ->assertOk()->assertJsonPath('active', true)
+        ->assertJsonPath('sub', 'user-one')
+        ->assertJsonPath('aud', [$this->resource, $issuer]);
+
+    // Still only the server granted that resource.
+    $other = $this->makeClient();
+    config(['cbox-id.oauth.introspection.resource_servers' => [
+        $this->server->client->client_id => [$this->resource],
+        $other->client->client_id => ['https://elsewhere.example.test/api', $issuer],
+    ]]);
+    $this->postJson('/oauth/introspect', array_replace($this->requestBody, [
+        'token' => $issued->token, 'client_id' => $other->client->client_id, 'client_secret' => $other->secret,
+    ]))->assertExactJson(['active' => false]);
+});
+
+it('accepts only the audience shapes the issuer mints', function (mixed $audience, bool $readable): void {
+    $issuer = app(IssuerResolver::class)->issuer();
+    $audience = is_callable($audience) ? $audience($this->resource, $issuer) : $audience;
+    config(['cbox-id.oauth.introspection.resource_servers' => [
+        $this->server->client->client_id => [$this->resource, 'https://other.example.test/api', $issuer],
+    ]]);
+
+    $token = Introspection::active('user-one', $this->product->client->client_id, ['domains:read'], [
+        'aud' => $audience, 'org' => $this->org->id,
+    ]);
+
+    expect(app(ResourceIntrospectionAccess::class)->allows($this->server->client, $token))->toBe($readable);
+})->with([
+    'the resource alone' => [fn (string $r, string $i): string => $r, true],
+    'the resource and this issuer' => [fn (string $r, string $i): array => [$r, $i], true],
+    'this issuer first' => [fn (string $r, string $i): array => [$i, $r], false],
+    'the issuer alone' => [fn (string $r, string $i): string => $i, false],
+    'the issuer alone in a list' => [fn (string $r, string $i): array => [$i], false],
+    'the issuer twice' => [fn (string $r, string $i): array => [$i, $i], false],
+    'the resource alone in a list' => [fn (string $r, string $i): array => [$r], false],
+    'two APIs' => [fn (string $r, string $i): array => [$r, 'https://other.example.test/api'], false],
+    'two APIs and the issuer' => [fn (string $r, string $i): array => [$r, 'https://other.example.test/api', $i], false],
+    'the resource and another issuer' => [fn (string $r, string $i): array => [$r, 'https://login.elsewhere.test'], false],
+    'a keyed array' => [fn (string $r, string $i): array => ['a' => $r, 'b' => $i], false],
+    'no audience' => [null, false],
+]);

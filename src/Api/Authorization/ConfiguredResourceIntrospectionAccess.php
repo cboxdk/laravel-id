@@ -8,6 +8,7 @@ use Cbox\Id\Api\Contracts\ResourceIntrospectionAccess;
 use Cbox\Id\Kernel\Tenancy\Contracts\IssuerResolver;
 use Cbox\Id\OAuthServer\Models\Client;
 use Cbox\Id\OAuthServer\ValueObjects\Introspection;
+use Cbox\Id\OAuthServer\ValueObjects\ResolvedAudience;
 use Cbox\Id\Organization\Contracts\Memberships;
 use Cbox\Id\Organization\Contracts\Organizations;
 
@@ -28,12 +29,8 @@ class ConfiguredResourceIntrospectionAccess implements ResourceIntrospectionAcce
 
         $grants = config('cbox-id.oauth.introspection.resource_servers', []);
         $allowed = is_array($grants) ? ($grants[$caller->client_id] ?? []) : [];
-        $audience = $token->claims['aud'] ?? null;
-        // Resource tokens issued here have exactly one audience. Do not widen a
-        // malformed or multi-audience token into a cross-client grant.
-        if (! is_array($allowed) || ! is_string($audience) || $audience === ''
-            || $audience === $this->issuers->issuer()
-            || ! in_array($audience, $allowed, true)) {
+        $audience = $this->resourceAudience($token->claims['aud'] ?? null);
+        if (! is_array($allowed) || $audience === null || ! in_array($audience, $allowed, true)) {
             return false;
         }
 
@@ -58,5 +55,27 @@ class ConfiguredResourceIntrospectionAccess implements ResourceIntrospectionAcce
         // historical token check. Machine subjects have no user membership.
         return $token->subject !== null && ($token->isMachine()
             || $this->memberships->activeRole($org, $token->subject) !== null);
+    }
+
+    /**
+     * The one resource a token issued here is for, read off exactly the shapes the issuer
+     * mints ({@see ResolvedAudience::claim()}): the resource alone, or — when the grant
+     * carries `openid`, so UserInfo accepts the same token — the resource followed by this
+     * issuer. Anything else (the issuer alone, two APIs, an unknown extra entry) answers
+     * null, so a multi-audience token is never widened into a cross-client grant.
+     */
+    private function resourceAudience(mixed $audience): ?string
+    {
+        $issuer = $this->issuers->issuer();
+
+        if (is_array($audience)) {
+            if (! array_is_list($audience) || count($audience) !== 2 || $audience[1] !== $issuer) {
+                return null;
+            }
+
+            $audience = $audience[0];
+        }
+
+        return is_string($audience) && $audience !== '' && $audience !== $issuer ? $audience : null;
     }
 }
