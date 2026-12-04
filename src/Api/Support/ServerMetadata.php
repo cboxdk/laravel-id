@@ -9,7 +9,9 @@ use Cbox\Id\Kernel\Tenancy\Contracts\EnvironmentContext;
 use Cbox\Id\Kernel\Tenancy\Contracts\IssuerResolver;
 use Cbox\Id\OAuthServer\ClientAssertion\ClientAssertionValidator;
 use Cbox\Id\OAuthServer\Contracts\Apis;
+use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchingRefreshTokens;
 use Cbox\Id\OAuthServer\Contracts\ProtectedResources;
+use Cbox\Id\OAuthServer\Contracts\RefreshTokens;
 use Cbox\Id\OAuthServer\Dpop\DpopProofValidator;
 use Cbox\Id\OAuthServer\Enums\AuthenticationContextClass;
 use Cbox\Id\OAuthServer\Enums\ProtocolScope;
@@ -96,6 +98,17 @@ class ServerMetadata
         }
 
         return $scopes;
+    }
+
+    /**
+     * Whether the token endpoint honours `organization` on a refresh: the host turned it on
+     * AND the bound refresh-token store can do it. One answer for the endpoint and for this
+     * document, so the advertisement cannot outrun what is served.
+     */
+    public static function organizationSwitchSupported(): bool
+    {
+        return filter_var(config('cbox-id.oauth.organization_switch.enabled', false), FILTER_VALIDATE_BOOL)
+            && app(RefreshTokens::class) instanceof OrganizationSwitchingRefreshTokens;
     }
 
     public static function issuer(): string
@@ -191,6 +204,10 @@ class ServerMetadata
             // and the answer to trying was a 401 every SDK swallows silently.
             'revocation_endpoint_auth_methods_supported' => ['client_secret_basic', 'client_secret_post', 'private_key_jwt', 'none'],
             'introspection_endpoint_auth_methods_supported' => ['client_secret_basic', 'client_secret_post', 'private_key_jwt'],
+            // A Cbox ID extension: `grant_type=refresh_token` takes `organization`, so a
+            // first-party app moves to another of the person's organizations without a
+            // browser. Always stated, so a client reads `false` rather than guessing.
+            'refresh_token_organization_switch_supported' => self::organizationSwitchSupported(),
         ];
 
         // EVERYTHING THE CODE FLOW NEEDS, OR NONE OF IT.

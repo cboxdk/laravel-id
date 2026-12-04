@@ -18,6 +18,16 @@ A version with no section below needed no action. Where a run of versions is gen
 uneventful it is named as such rather than left out, so a gap in the headings is never
 ambiguous between "nothing to do" and "nobody wrote it down".
 
+## Unreleased — organization switching on refresh
+
+No migration. Switching stays off until `CBOX_ID_ORGANIZATION_SWITCH=true`. Before you turn
+it on, bind an `OrganizationSwitchPolicy` that enforces whatever else your `/authorize`
+requires to enter an organization (an SSO mandate, a product admission). The default policy
+adds no conditions. A host that decorates `RefreshTokens` must implement
+`OrganizationSwitchingRefreshTokens` and forward `rotateIntoOrganization()`. Otherwise the
+token endpoint refuses `organization` and discovery advertises `false`. See
+[Access tokens](docs/core-concepts/access-tokens.md#switching-organization-on-refresh).
+
 ## 2.10.0 — opt-in organization-bound CIBA
 
 Run `2026_11_26_180000_add_requested_organization_to_ciba_requests` before new workers

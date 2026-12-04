@@ -9,9 +9,11 @@ use Cbox\Id\Identity\Contracts\Subjects;
 use Cbox\Id\Kernel\Crypto\SecretPrefix;
 use Cbox\Id\Kernel\Tenancy\Contracts\IssuerResolver;
 use Cbox\Id\OAuthServer\Contracts\BackchannelLogout;
-use Cbox\Id\OAuthServer\Contracts\RefreshTokens;
+use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchingRefreshTokens;
+use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchPolicy;
 use Cbox\Id\OAuthServer\Exceptions\InvalidAudience;
 use Cbox\Id\OAuthServer\Exceptions\InvalidGrant;
+use Cbox\Id\OAuthServer\Exceptions\OrganizationSwitchRefused;
 use Cbox\Id\OAuthServer\Exceptions\RefreshTokenReuse;
 use Cbox\Id\OAuthServer\Models\AccessToken;
 use Cbox\Id\OAuthServer\Models\Client;
@@ -20,6 +22,9 @@ use Cbox\Id\OAuthServer\ValueObjects\AccessWithdrawal;
 use Cbox\Id\OAuthServer\ValueObjects\ConnectedApplication;
 use Cbox\Id\OAuthServer\ValueObjects\RefreshGrant;
 use Cbox\Id\OAuthServer\ValueObjects\SessionParticipation;
+use Cbox\Id\Organization\Contracts\Memberships;
+use Cbox\Id\Organization\Contracts\Organizations;
+use Cbox\Id\Organization\Enums\OrganizationStatus;
 use Cbox\Id\Organization\Support\OrganizationStanding;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -31,8 +36,12 @@ use Illuminate\Support\Str;
  * family id. Re-presenting a consumed token means the token leaked and both the
  * legitimate client and the attacker are racing on it — the safe response is to
  * revoke the entire family, forcing re-authentication.
+ *
+ * A switch into another organization ({@see rotateIntoOrganization()}) is a rotation like any
+ * other and keeps the family. A new family would hand whoever stole a token and switched it
+ * first a lineage the real holder's replay could no longer revoke.
  */
-class RefreshTokenService implements RefreshTokens
+class RefreshTokenService implements OrganizationSwitchingRefreshTokens
 {
     private const TTL_DAYS = 30;
 
@@ -58,8 +67,22 @@ class RefreshTokenService implements RefreshTokens
 
     public function rotate(string $clientId, string $rawToken, ?string $presentedJkt = null, ?string $resource = null): RefreshGrant
     {
+        return $this->rotateGrant($clientId, $rawToken, $presentedJkt, $resource, null);
+    }
+
+    public function rotateIntoOrganization(string $clientId, string $rawToken, string $organizationId, ?string $presentedJkt = null, ?string $resource = null): RefreshGrant
+    {
+        return $this->rotateGrant($clientId, $rawToken, $presentedJkt, $resource, $organizationId);
+    }
+
+    /**
+     * `$switchTo` names the organization the successor is bound to; null keeps the presented
+     * token's own.
+     */
+    private function rotateGrant(string $clientId, string $rawToken, ?string $presentedJkt, ?string $resource, ?string $switchTo): RefreshGrant
+    {
         try {
-            return DB::transaction(function () use ($clientId, $rawToken, $presentedJkt, $resource): RefreshGrant {
+            return DB::transaction(function () use ($clientId, $rawToken, $presentedJkt, $resource, $switchTo): RefreshGrant {
                 // Match deactivation's subject-before-grant lock order. The locked
                 // read below still decides revocation, consumption and reuse.
                 $candidate = RefreshToken::query()->where('token_hash', hash('sha256', $rawToken))->first();
@@ -110,6 +133,16 @@ class RefreshTokenService implements RefreshTokens
                     throw InvalidAudience::boundToAnotherResource();
                 }
 
+                // A switch is judged here: after the token is proven to be this client's
+                // (and this key's), so nobody else learns anything from the answer, and
+                // before anything is consumed, so a refused switch leaves the client its
+                // token. Asked again on a within-grace replay of the same switch.
+                $organizationId = $switchTo ?? $token->organization_id;
+
+                if ($organizationId !== $token->organization_id) {
+                    $this->assertMaySwitch($token, (string) $organizationId);
+                }
+
                 // Within-grace replay by a verified presenter (concurrent double
                 // refresh — SSR fan-out, multiple tabs): return the SAME successor,
                 // not a new sibling. This is true idempotency — the grace window can
@@ -117,7 +150,20 @@ class RefreshTokenService implements RefreshTokens
                 // laundered into its own lineage during the window.
                 if ($token->consumed_at !== null) {
                     if ($token->successor_token !== null) {
-                        return $this->grantFor($token, $token->successor_token);
+                        // The successor's organization, not the presented token's: after a
+                        // switch they differ. A replay that asks for another organization
+                        // than the one the token was rotated into gets nothing — the same
+                        // token cannot have two successors.
+                        $successor = RefreshToken::query()
+                            ->where('token_hash', hash('sha256', $token->successor_token))
+                            ->value('organization_id');
+                        $successorOrganizationId = is_string($successor) ? $successor : $token->organization_id;
+
+                        if ($successorOrganizationId !== $organizationId) {
+                            throw InvalidGrant::make('refresh token already rotated into another organization');
+                        }
+
+                        return $this->grantFor($token, $token->successor_token, $successorOrganizationId);
                     }
 
                     // Consumed but no recorded successor (a pre-migration row, or an
@@ -129,7 +175,7 @@ class RefreshTokenService implements RefreshTokens
                     $token->family_id,
                     $token->client_id,
                     $token->user_id,
-                    $token->organization_id,
+                    $organizationId,
                     array_values($token->scopes),
                     $token->audience,
                     $token->jkt,
@@ -144,13 +190,42 @@ class RefreshTokenService implements RefreshTokens
                 // the same window returns this exact token rather than minting another.
                 $token->forceFill(['consumed_at' => now(), 'successor_token' => $raw])->save();
 
-                return $this->grantFor($token, $raw);
+                return $this->grantFor($token, $raw, $organizationId);
             });
         } catch (RefreshTokenReuse $reuse) {
             // Now that the read transaction has unwound, revoke the whole family.
             $this->revokeFamily($reuse->familyId);
 
             throw InvalidGrant::make('refresh token reuse detected');
+        }
+    }
+
+    /**
+     * Whether this grant may move into `$organizationId`. The client must be one of the
+     * environment's own apps (first-party AND platform-owned: an organization's own
+     * first-party client is trusted inside that organization only), the grant must have a
+     * person behind it, and the organization must be open and theirs through an active
+     * membership. The host's {@see OrganizationSwitchPolicy} has the last word.
+     *
+     * One answer for every organization-side refusal, so the token's holder learns nothing
+     * about an organization it may not enter — not even whether it exists.
+     *
+     * @throws OrganizationSwitchRefused
+     * @throws InvalidGrant
+     */
+    private function assertMaySwitch(RefreshToken $token, string $organizationId): void
+    {
+        $client = Client::query()->where('client_id', $token->client_id)->first();
+
+        if ($client === null || ! $client->first_party || $client->organization_id !== null) {
+            throw OrganizationSwitchRefused::clientNotEligible();
+        }
+
+        if ($token->user_id === null
+            || app(Organizations::class)->find($organizationId)?->status !== OrganizationStatus::Active
+            || app(Memberships::class)->activeRole($organizationId, $token->user_id) === null
+            || ! app(OrganizationSwitchPolicy::class)->allows($client, $token->user_id, $token->session_id, $organizationId)) {
+            throw InvalidGrant::make('the refresh token cannot be switched to the requested organization');
         }
     }
 
@@ -183,9 +258,14 @@ class RefreshTokenService implements RefreshTokens
         $this->revokeFamily($token->family_id);
 
         // RFC 7009 §2.1: revoking a refresh token SHOULD invalidate the access tokens issued
-        // from the same grant. They record no family, so it goes by (person, client, org).
+        // from the same grant. They record no family, so it goes by (person, client, org) —
+        // for every organization the family was switched through, not only the last.
         if ($token->user_id !== null) {
-            $this->revokeAccessTokens($token->user_id, $token->client_id, $token->organization_id, true);
+            $organizationIds = RefreshToken::query()->where('family_id', $token->family_id)->distinct()->pluck('organization_id');
+
+            foreach ($organizationIds as $organizationId) {
+                $this->revokeAccessTokens($token->user_id, $token->client_id, is_string($organizationId) ? $organizationId : null, true);
+            }
         }
     }
 
@@ -359,13 +439,13 @@ class RefreshTokenService implements RefreshTokens
      * successor — shared by a fresh rotation and an idempotent within-grace replay
      * so both hand back an identical successor with identical binding.
      */
-    private function grantFor(RefreshToken $token, string $rawSuccessor): RefreshGrant
+    private function grantFor(RefreshToken $token, string $rawSuccessor, ?string $organizationId): RefreshGrant
     {
         return new RefreshGrant(
             refreshToken: $rawSuccessor,
             clientId: $token->client_id,
             userId: $token->user_id,
-            organizationId: $token->organization_id,
+            organizationId: $organizationId,
             scopes: array_values($token->scopes),
             audience: $token->audience,
             authTime: $token->auth_time,

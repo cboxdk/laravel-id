@@ -17,6 +17,11 @@ more trust than the wording it removes.
 
 ## [Unreleased]
 
+### Added
+
+- Organization switching on refresh for first-party apps. With `cbox-id.oauth.organization_switch.enabled` on, `grant_type=refresh_token` accepts `organization=<id>`, and the next tokens are bound to that organization. The client must be first-party and platform-owned, and the organization must be open and the person's through an active membership. Hosts add conditions through `OrganizationSwitchPolicy`. Scopes, audience, DPoP binding, `auth_time`, `amr` and the session carry over, and the switched token stays in its rotation family. Refusals (`invalid_request`, `unauthorized_client`, `invalid_grant`) never consume the presented token. Advertised as `refresh_token_organization_switch_supported`. The new optional contract `OrganizationSwitchingRefreshTokens` leaves existing `RefreshTokens` implementations valid.
+- `revoke()` revokes the access tokens of every organization a refresh family went through, not only the last.
+
 ## [2.10.2] - 2026-12-04
 
 ### Fixed
