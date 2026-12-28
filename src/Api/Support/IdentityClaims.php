@@ -7,6 +7,7 @@ namespace Cbox\Id\Api\Support;
 use Cbox\Id\AccessControl\Contracts\AccessChecker;
 use Cbox\Id\FeatureFlags\Support\FeatureFlagClaim;
 use Cbox\Id\Identity\Contracts\Subjects;
+use Cbox\Id\OAuthServer\Contracts\ClientOrganizations;
 use Cbox\Id\OAuthServer\Enums\ProtocolScope;
 use Cbox\Id\Organization\Contracts\Memberships;
 use Cbox\Id\Organization\Contracts\Organizations;
@@ -34,8 +35,9 @@ use Cbox\Id\Organization\Models\Membership;
  *    only while the membership is active;
  *  - `roles`, `permissions`: no scope. They are this client's own declared roles plus
  *    organization-wide ones, never another app's, and absent when the person holds none;
- *  - `organizations`: the `organizations` scope. Every active membership, across
- *    organizations, so it is behind a scope of its own. Present as an empty list when the
+ *  - `organizations`: the `organizations` scope. The active memberships this client is
+ *    shown ({@see ClientOrganizations}; every one by default), always with the bound
+ *    organization, so it is behind a scope of its own. Present as an empty list when the
  *    person belongs to none: an absent claim would read as "not asked";
  *  - `feature_flags`: the `feature_flags` scope ({@see FeatureFlagClaim}).
  *
@@ -50,7 +52,13 @@ class IdentityClaims
         private readonly Memberships $memberships,
         private readonly AccessChecker $access,
         private readonly FeatureFlagClaim $featureFlags,
-    ) {}
+        // Trailing and optional so existing constructions keep compiling.
+        ?ClientOrganizations $shown = null,
+    ) {
+        $this->shown = $shown ?? app(ClientOrganizations::class);
+    }
+
+    private readonly ClientOrganizations $shown;
 
     /**
      * @param  list<string>  $scopes  the GRANTED scopes
@@ -65,7 +73,7 @@ class IdentityClaims
             ...$this->person($subjectId, $scopes),
             ...$this->organization($subjectId, $organizationId),
             ...$this->access($subjectId, $organizationId, $clientId),
-            ...$this->memberships($subjectId, $scopes),
+            ...$this->memberships($subjectId, $organizationId, $clientId, $scopes),
             ...$this->featureFlags($subjectId, $organizationId, $clientId, $scopes),
         ];
     }
@@ -196,7 +204,7 @@ class IdentityClaims
      * @param  list<string>  $scopes
      * @return array<string, mixed>
      */
-    private function memberships(string $subjectId, array $scopes): array
+    private function memberships(string $subjectId, ?string $organizationId, ?string $clientId, array $scopes): array
     {
         if (! in_array('organizations', $scopes, true)) {
             return [];
@@ -205,6 +213,17 @@ class IdentityClaims
         $memberships = $this->memberships->forUser($subjectId)
             ->filter(fn (Membership $m): bool => $m->status === MembershipStatus::Active)
             ->values();
+
+        // The client's own view of them. The bound organization stays, whatever the host
+        // says: the grant is for it, and a switcher that leaves it out cannot show where
+        // the person is. A machine token's subject is its client and has no view.
+        if ($clientId !== null && $clientId !== $subjectId && $memberships->isNotEmpty()) {
+            $shown = $this->shown->shownTo($clientId, $subjectId, array_values($memberships->map(fn (Membership $m): string => $m->organization_id)->all()));
+
+            $memberships = $memberships
+                ->filter(fn (Membership $m): bool => $m->organization_id === $organizationId || in_array($m->organization_id, $shown, true))
+                ->values();
+        }
 
         if ($memberships->isEmpty()) {
             return ['organizations' => []];

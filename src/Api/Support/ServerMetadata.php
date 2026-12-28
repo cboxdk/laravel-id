@@ -12,6 +12,7 @@ use Cbox\Id\OAuthServer\Contracts\Apis;
 use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchingRefreshTokens;
 use Cbox\Id\OAuthServer\Contracts\ProtectedResources;
 use Cbox\Id\OAuthServer\Contracts\RefreshTokens;
+use Cbox\Id\OAuthServer\Contracts\ScopeUpgradingRefreshTokens;
 use Cbox\Id\OAuthServer\Dpop\DpopProofValidator;
 use Cbox\Id\OAuthServer\Enums\AuthenticationContextClass;
 use Cbox\Id\OAuthServer\Enums\ProtocolScope;
@@ -111,6 +112,12 @@ class ServerMetadata
             && app(RefreshTokens::class) instanceof OrganizationSwitchingRefreshTokens;
     }
 
+    public static function refreshScopeUpgradeSupported(): bool
+    {
+        return filter_var(config('cbox-id.oauth.refresh_scope_upgrade.enabled', false), FILTER_VALIDATE_BOOL)
+            && app(RefreshTokens::class) instanceof ScopeUpgradingRefreshTokens;
+    }
+
     public static function issuer(): string
     {
         // Per-environment: discovery served at a tenant subdomain must advertise that
@@ -208,6 +215,7 @@ class ServerMetadata
             // first-party app moves to another of the person's organizations without a
             // browser. Always stated, so a client reads `false` rather than guessing.
             'refresh_token_organization_switch_supported' => self::organizationSwitchSupported(),
+            'refresh_token_scope_upgrade_supported' => self::refreshScopeUpgradeSupported(),
         ];
 
         // EVERYTHING THE CODE FLOW NEEDS, OR NONE OF IT.

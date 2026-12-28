@@ -17,6 +17,15 @@ more trust than the wording it removes.
 
 ## [Unreleased]
 
+### Added
+
+- Scope upgrade on refresh for first-party apps. With `cbox-id.oauth.refresh_scope_upgrade.enabled` on, `grant_type=refresh_token` accepts `scope`, and a scope the grant lacks is added when the client is first-party, platform-owned and registered for it, and the grant has a person behind it. Scopes the grant holds change nothing. Refusals (`invalid_scope`) never consume the presented token. Advertised as `refresh_token_scope_upgrade_supported`. The new optional contract `ScopeUpgradingRefreshTokens` leaves existing `RefreshTokens` implementations valid.
+- `ClientOrganizations`: a host narrows the `organizations` claim per client, so an app lists the organizations that are its customers. The bound organization is always listed. The default `AllClientOrganizations` lists every active membership, as before.
+
+### Changed
+
+- A refresh naming a scope its grant lacks is refused with `invalid_scope` (RFC 6749 §6). It was ignored, and the client got the old scopes without being told.
+
 ## [2.11.0] - 2026-12-04
 
 ### Added
