@@ -23,6 +23,7 @@ use Cbox\Id\OAuthServer\Contracts\CibaClientNotifications;
 use Cbox\Id\OAuthServer\Contracts\CibaOrganizationPolicy;
 use Cbox\Id\OAuthServer\Contracts\ClientAssertion;
 use Cbox\Id\OAuthServer\Contracts\ClientIdMetadataDocuments;
+use Cbox\Id\OAuthServer\Contracts\ClientOrganizations;
 use Cbox\Id\OAuthServer\Contracts\ClientRegistry;
 use Cbox\Id\OAuthServer\Contracts\DeviceAuthorization;
 use Cbox\Id\OAuthServer\Contracts\DynamicClientRegistration;
@@ -100,6 +101,7 @@ class OAuthServerServiceProvider extends ServiceProvider
         $this->app->singleton(DynamicClientRegistration::class, DynamicClientRegistrar::class);
         $this->app->singleton(RefreshTokens::class, RefreshTokenService::class);
         $this->app->singleton(OrganizationSwitchPolicy::class, PermitOrganizationSwitch::class);
+        $this->app->singleton(ClientOrganizations::class, AllClientOrganizations::class);
         $this->app->singleton(PushedAuthorizationRequests::class, PushedAuthorizationService::class);
         $this->app->singleton(DeviceAuthorization::class, DeviceAuthorizationService::class);
         $this->app->singleton(BackchannelAuthentication::class, CibaAuthenticationService::class);

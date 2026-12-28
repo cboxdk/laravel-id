@@ -11,10 +11,12 @@ use Cbox\Id\Kernel\Tenancy\Contracts\IssuerResolver;
 use Cbox\Id\OAuthServer\Contracts\BackchannelLogout;
 use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchingRefreshTokens;
 use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchPolicy;
+use Cbox\Id\OAuthServer\Contracts\ScopeUpgradingRefreshTokens;
 use Cbox\Id\OAuthServer\Exceptions\InvalidAudience;
 use Cbox\Id\OAuthServer\Exceptions\InvalidGrant;
 use Cbox\Id\OAuthServer\Exceptions\OrganizationSwitchRefused;
 use Cbox\Id\OAuthServer\Exceptions\RefreshTokenReuse;
+use Cbox\Id\OAuthServer\Exceptions\ScopeNotGranted;
 use Cbox\Id\OAuthServer\Models\AccessToken;
 use Cbox\Id\OAuthServer\Models\Client;
 use Cbox\Id\OAuthServer\Models\RefreshToken;
@@ -40,8 +42,12 @@ use Illuminate\Support\Str;
  * A switch into another organization ({@see rotateIntoOrganization()}) is a rotation like any
  * other and keeps the family. A new family would hand whoever stole a token and switched it
  * first a lineage the real holder's replay could no longer revoke.
+ *
+ * A refresh that names scopes ({@see rotateWithScopes()}) may add scopes the client was
+ * registered for after the person signed in, for the environment's own apps only. The
+ * successor carries them, so the family keeps them from then on.
  */
-class RefreshTokenService implements OrganizationSwitchingRefreshTokens
+class RefreshTokenService implements OrganizationSwitchingRefreshTokens, ScopeUpgradingRefreshTokens
 {
     private const TTL_DAYS = 30;
 
@@ -67,22 +73,29 @@ class RefreshTokenService implements OrganizationSwitchingRefreshTokens
 
     public function rotate(string $clientId, string $rawToken, ?string $presentedJkt = null, ?string $resource = null): RefreshGrant
     {
-        return $this->rotateGrant($clientId, $rawToken, $presentedJkt, $resource, null);
+        return $this->rotateGrant($clientId, $rawToken, $presentedJkt, $resource, null, null);
     }
 
     public function rotateIntoOrganization(string $clientId, string $rawToken, string $organizationId, ?string $presentedJkt = null, ?string $resource = null): RefreshGrant
     {
-        return $this->rotateGrant($clientId, $rawToken, $presentedJkt, $resource, $organizationId);
+        return $this->rotateGrant($clientId, $rawToken, $presentedJkt, $resource, $organizationId, null);
+    }
+
+    public function rotateWithScopes(string $clientId, string $rawToken, array $scopes, ?string $organizationId = null, ?string $presentedJkt = null, ?string $resource = null): RefreshGrant
+    {
+        return $this->rotateGrant($clientId, $rawToken, $presentedJkt, $resource, $organizationId, $scopes);
     }
 
     /**
      * `$switchTo` names the organization the successor is bound to; null keeps the presented
-     * token's own.
+     * token's own. `$requestedScopes` are the scopes the refresh named; null names none.
+     *
+     * @param  list<string>|null  $requestedScopes
      */
-    private function rotateGrant(string $clientId, string $rawToken, ?string $presentedJkt, ?string $resource, ?string $switchTo): RefreshGrant
+    private function rotateGrant(string $clientId, string $rawToken, ?string $presentedJkt, ?string $resource, ?string $switchTo, ?array $requestedScopes): RefreshGrant
     {
         try {
-            return DB::transaction(function () use ($clientId, $rawToken, $presentedJkt, $resource, $switchTo): RefreshGrant {
+            return DB::transaction(function () use ($clientId, $rawToken, $presentedJkt, $resource, $switchTo, $requestedScopes): RefreshGrant {
                 // Match deactivation's subject-before-grant lock order. The locked
                 // read below still decides revocation, consumption and reuse.
                 $candidate = RefreshToken::query()->where('token_hash', hash('sha256', $rawToken))->first();
@@ -143,6 +156,16 @@ class RefreshTokenService implements OrganizationSwitchingRefreshTokens
                     $this->assertMaySwitch($token, (string) $organizationId);
                 }
 
+                // Scopes are judged the same way: after the token is proven, before anything
+                // is consumed. Only scopes the grant does not hold need judging.
+                $scopes = array_values($token->scopes);
+                $added = array_values(array_diff($requestedScopes ?? [], $scopes));
+
+                if ($added !== []) {
+                    $this->assertMayAddScopes($token, $added);
+                    $scopes = [...$scopes, ...$added];
+                }
+
                 // Within-grace replay by a verified presenter (concurrent double
                 // refresh — SSR fan-out, multiple tabs): return the SAME successor,
                 // not a new sibling. This is true idempotency — the grace window can
@@ -156,14 +179,16 @@ class RefreshTokenService implements OrganizationSwitchingRefreshTokens
                         // token cannot have two successors.
                         $successor = RefreshToken::query()
                             ->where('token_hash', hash('sha256', $token->successor_token))
-                            ->value('organization_id');
-                        $successorOrganizationId = is_string($successor) ? $successor : $token->organization_id;
+                            ->first();
+                        $successorOrganizationId = $successor !== null ? $successor->organization_id : $token->organization_id;
 
                         if ($successorOrganizationId !== $organizationId) {
                             throw InvalidGrant::make('refresh token already rotated into another organization');
                         }
 
-                        return $this->grantFor($token, $token->successor_token, $successorOrganizationId);
+                        // The successor's scopes too: a replay of an upgrading refresh gets the
+                        // scopes the first one added, never a second, different answer.
+                        return $this->grantFor($token, $token->successor_token, $successorOrganizationId, $successor !== null ? array_values($successor->scopes) : $scopes);
                     }
 
                     // Consumed but no recorded successor (a pre-migration row, or an
@@ -176,7 +201,7 @@ class RefreshTokenService implements OrganizationSwitchingRefreshTokens
                     $token->client_id,
                     $token->user_id,
                     $organizationId,
-                    array_values($token->scopes),
+                    $scopes,
                     $token->audience,
                     $token->jkt,
                     // Carried, never re-stamped: every token in the family
@@ -190,7 +215,7 @@ class RefreshTokenService implements OrganizationSwitchingRefreshTokens
                 // the same window returns this exact token rather than minting another.
                 $token->forceFill(['consumed_at' => now(), 'successor_token' => $raw])->save();
 
-                return $this->grantFor($token, $raw, $organizationId);
+                return $this->grantFor($token, $raw, $organizationId, $scopes);
             });
         } catch (RefreshTokenReuse $reuse) {
             // Now that the read transaction has unwound, revoke the whole family.
@@ -226,6 +251,35 @@ class RefreshTokenService implements OrganizationSwitchingRefreshTokens
             || app(Memberships::class)->activeRole($organizationId, $token->user_id) === null
             || ! app(OrganizationSwitchPolicy::class)->allows($client, $token->user_id, $token->session_id, $organizationId)) {
             throw InvalidGrant::make('the refresh token cannot be switched to the requested organization');
+        }
+    }
+
+    /**
+     * Whether this grant may gain `$scopes`, which it does not hold. Only one of the
+     * environment's own apps (first-party and platform-owned), for a grant with a person
+     * behind it, and only scopes the client is registered for today: the same scopes a new
+     * login would grant it without a consent screen. Off unless the server switched it on.
+     *
+     * @param  non-empty-list<string>  $scopes
+     *
+     * @throws ScopeNotGranted
+     */
+    private function assertMayAddScopes(RefreshToken $token, array $scopes): void
+    {
+        $client = Client::query()->where('client_id', $token->client_id)->first();
+
+        $eligible = filter_var(config('cbox-id.oauth.refresh_scope_upgrade.enabled', false), FILTER_VALIDATE_BOOL)
+            && $client !== null && $client->first_party && $client->organization_id === null
+            && $token->user_id !== null;
+
+        if (! $eligible) {
+            throw ScopeNotGranted::onRefresh($token->client_id, $scopes);
+        }
+
+        $refused = array_values(array_filter($scopes, fn (string $scope): bool => ! $client->allows($scope)));
+
+        if ($refused !== []) {
+            throw ScopeNotGranted::forClient($token->client_id, $refused);
         }
     }
 
@@ -439,14 +493,17 @@ class RefreshTokenService implements OrganizationSwitchingRefreshTokens
      * successor — shared by a fresh rotation and an idempotent within-grace replay
      * so both hand back an identical successor with identical binding.
      */
-    private function grantFor(RefreshToken $token, string $rawSuccessor, ?string $organizationId): RefreshGrant
+    /**
+     * @param  list<string>  $scopes  the successor's scopes
+     */
+    private function grantFor(RefreshToken $token, string $rawSuccessor, ?string $organizationId, array $scopes): RefreshGrant
     {
         return new RefreshGrant(
             refreshToken: $rawSuccessor,
             clientId: $token->client_id,
             userId: $token->user_id,
             organizationId: $organizationId,
-            scopes: array_values($token->scopes),
+            scopes: $scopes,
             audience: $token->audience,
             authTime: $token->auth_time,
             amr: array_values($token->amr ?? []),

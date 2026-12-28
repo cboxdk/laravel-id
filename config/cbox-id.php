@@ -832,6 +832,18 @@ return [
         ],
 
         /*
+         * Scope upgrade on refresh: a first-party, platform-owned app names `scope` with
+         * `grant_type=refresh_token` and gains the scopes it was registered for after the
+         * person signed in, with no new login. Such an app skips the consent screen, so a new
+         * login would grant the same scopes without asking. Off by default; a refresh naming a
+         * scope its grant lacks is then refused with `invalid_scope` (RFC 6749 §6).
+         * Advertised as `refresh_token_scope_upgrade_supported` in discovery.
+         */
+        'refresh_scope_upgrade' => [
+            'enabled' => (bool) env('CBOX_ID_REFRESH_SCOPE_UPGRADE', false),
+        ],
+
+        /*
          * OpenID Connect CIBA (Client-Initiated Backchannel Authentication), poll
          * mode — the human-in-the-loop approval grant for autonomous / AI agents.
          * `ttl_seconds` is the approval window (and the ceiling on a client's

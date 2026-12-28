@@ -47,7 +47,8 @@ When a token is for a registered API its `scope` holds only that API's scopes pl
 protocol scopes (`openid`, `profile`, `email`, `offline_access`, `organizations`,
 `groups`, `feature_flags`). The rules and the ownership model are in [APIs and scopes](apis-and-scopes.md).
 
-A refresh re-mints the scopes and audience the original token was granted, never more.
+A refresh re-mints the scopes and audience the original token was granted. Only one of the
+environment's own apps can gain a scope on a refresh; see [Gaining a scope on refresh](#gaining-a-scope-on-refresh).
 
 ## Switching organization on refresh
 
@@ -92,6 +93,40 @@ organization the family went through.
 
 Bind your own `OrganizationSwitchPolicy` to enforce whatever else your `/authorize` requires
 to enter an organization, such as an SSO mandate. The default adds no conditions.
+
+## Gaining a scope on refresh
+
+When an app is given a new scope after the person signed in, a first-party, platform-owned
+app gets it on its next refresh instead of a new login. The app names its scopes on the
+refresh, as RFC 6749 §6 allows:
+
+```http
+POST /oauth/token
+grant_type=refresh_token&client_id=…&refresh_token=…&scope=openid offline_access plates:read
+```
+
+A scope the grant holds changes nothing. A scope it lacks is added when the client is
+first-party and owned by no organization, the grant has a person behind it, and the client
+is registered for the scope. Such an app skips the consent screen, so a new login would grant
+the same scope without asking. The new refresh token carries the added scopes, so later
+refreshes keep them without naming them. `scope` and `organization` can go in one request.
+
+Upgrade is off until `cbox-id.oauth.refresh_scope_upgrade.enabled` (`CBOX_ID_REFRESH_SCOPE_UPGRADE`)
+is on. Discovery says whether it is with `refresh_token_scope_upgrade_supported`.
+
+| Request | Answer |
+|---|---|
+| only scopes the grant holds | a plain rotation |
+| a scope the grant lacks, while upgrade is off, or from a client that is not first-party and platform-owned | `invalid_scope`, token kept |
+| a scope the client is not registered for | `invalid_scope`, token kept |
+
+## The organizations claim per app
+
+With the `organizations` scope, the claim lists the person's active memberships. A host can
+narrow that list per app by binding `ClientOrganizations`: a product's switcher then shows
+the organizations that are its customers, not every company the person belongs to. The
+organization the grant is bound to is always in the list. The default shows every
+membership.
 
 ## Verifying one
 

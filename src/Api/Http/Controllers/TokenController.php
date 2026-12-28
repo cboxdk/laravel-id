@@ -20,6 +20,7 @@ use Cbox\Id\OAuthServer\Contracts\BackchannelAuthentication;
 use Cbox\Id\OAuthServer\Contracts\DeviceAuthorization;
 use Cbox\Id\OAuthServer\Contracts\OrganizationSwitchingRefreshTokens;
 use Cbox\Id\OAuthServer\Contracts\RefreshTokens;
+use Cbox\Id\OAuthServer\Contracts\ScopeUpgradingRefreshTokens;
 use Cbox\Id\OAuthServer\Contracts\SupportSessions;
 use Cbox\Id\OAuthServer\Contracts\TokenExchange;
 use Cbox\Id\OAuthServer\Contracts\TokenIssuer;
@@ -39,6 +40,7 @@ use Cbox\Id\OAuthServer\Exceptions\InvalidDpopProof;
 use Cbox\Id\OAuthServer\Exceptions\InvalidGrant;
 use Cbox\Id\OAuthServer\Exceptions\InvalidTokenExchange;
 use Cbox\Id\OAuthServer\Exceptions\OrganizationSwitchRefused;
+use Cbox\Id\OAuthServer\Exceptions\ScopeNotGranted;
 use Cbox\Id\OAuthServer\Models\Client;
 use Cbox\Id\OAuthServer\Support\AccessTokenLifetime;
 use Cbox\Id\OAuthServer\Support\DynamicGrantPolicy;
@@ -494,11 +496,20 @@ class TokenController
             // the client its only refresh token for asking a question. The organization goes
             // in for the same reason.
             $presented = $request->string('refresh_token')->toString();
-            $rotated = is_string($organization) && $this->refreshTokens instanceof OrganizationSwitchingRefreshTokens
-                ? $this->refreshTokens->rotateIntoOrganization($client->client_id, $presented, $organization, $dpopJkt, $resource)
-                : $this->refreshTokens->rotate($client->client_id, $presented, $dpopJkt, $resource);
+            $organization = is_string($organization) ? $organization : null;
+
+            // `scope` (RFC 6749 §6): scopes the grant holds change nothing, and one of the
+            // environment's own apps may name a scope it was given since the person signed
+            // in. A store without the capability ignores `scope`, as before.
+            $rotated = match (true) {
+                $request->exists('scope') && $this->refreshTokens instanceof ScopeUpgradingRefreshTokens => $this->refreshTokens->rotateWithScopes($client->client_id, $presented, $this->scopes($request), $organization, $dpopJkt, $resource),
+                $organization !== null && $this->refreshTokens instanceof OrganizationSwitchingRefreshTokens => $this->refreshTokens->rotateIntoOrganization($client->client_id, $presented, $organization, $dpopJkt, $resource),
+                default => $this->refreshTokens->rotate($client->client_id, $presented, $dpopJkt, $resource),
+            };
         } catch (OrganizationSwitchRefused $e) {
             return $this->error($e->error, 400, $e->getMessage());
+        } catch (ScopeNotGranted $e) {
+            return $this->error('invalid_scope', 400, $e->getMessage());
         } catch (InvalidGrant $e) {
             // The reason already exists on the exception; discarding it collapsed
             // expired-code, wrong-redirect_uri, PKCE-mismatch, replayed-code and

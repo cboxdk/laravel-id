@@ -35,4 +35,20 @@ class ScopeNotGranted extends RuntimeException
             implode(' ', $scopes),
         ));
     }
+
+    /**
+     * RFC 6749 §6: a refresh named scopes its grant does not hold and may not gain. Only the
+     * environment's own apps gain scopes on a refresh; anyone else signs the person in again.
+     *
+     * @param  list<string>  $scopes  the scopes that were refused
+     */
+    public static function onRefresh(string $clientId, array $scopes): self
+    {
+        return new self(sprintf(
+            'The refresh token of client [%s] does not hold the requested scope(s): %s. '
+            .'Sign the person in again to ask for them.',
+            $clientId,
+            implode(' ', $scopes),
+        ));
+    }
 }
