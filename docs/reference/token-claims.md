@@ -26,7 +26,8 @@ claim appears where; the notes below say when.
 | `roles` | when held | with `identity_claims` scope, when held | when held | The app's role keys the subject holds (this app's roles plus organization-wide roles). |
 | `permissions` | when held | with `identity_claims` scope, when held | when held | The union of those roles' permission keys. |
 | `groups` | — | with `groups` scope | — | The same role keys, under the name ID-token consumers (Kubernetes, Grafana, Vault) read. |
-| `organizations` | — | with `identity_claims` and `organizations` scopes | with `organizations` scope | Every active membership: `[{id, name, role, slug}]`. An explicitly granted scope returns `[]` when none remain; without the scope the claim is omitted. |
+| `organizations` | — | with `identity_claims` and `organizations` scopes | with `organizations` scope | The active memberships the client is shown (`ClientOrganizations`; every one by default), always with the bound organization: `[{id, name, role, slug}]`. An explicitly granted scope returns `[]` when none remain; without the scope the claim is omitted. |
+| `addable_organizations` | — | with `identity_claims` and `organizations` scopes | with `organizations` scope | For a person: the organizations they own that the client is not shown, `[{id, name, slug}]`, so an app can offer to bring one into its product. `[]` when there are none or the client is shown everything. |
 | `feature_flags` | with `feature_flags` scope | with `feature_flags` scope | with `feature_flags` scope | The keys of every [feature flag](../core-concepts/feature-flags.md) that is on for `sub` in `org`, sorted. An empty list when none is; absent without the scope. |
 | `ent`, `ent_ver` | when configured | — | — | Claims-mode entitlements and their version. See [Entitlements & billing](../core-concepts/entitlements-and-billing.md). |
 | `cnf` | DPoP-bound | — | — | `{"jkt": …}`, the RFC 9449 key thumbprint. |

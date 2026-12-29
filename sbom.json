@@ -1,7 +1,7 @@
 {
     "bomFormat": "CycloneDX",
     "specVersion": "1.5",
-    "serialNumber": "urn:uuid:3dbe7689-bd34-48e0-a621-aec1032ce10f",
+    "serialNumber": "urn:uuid:e1848026-1c23-4cd2-89a5-4437dfc348a0",
     "version": 1,
     "metadata": {
         "tools": [
@@ -357,11 +357,11 @@
         },
         {
             "type": "library",
-            "bom-ref": "pkg:composer/league/commonmark@2.12.0",
+            "bom-ref": "pkg:composer/league/commonmark@2.12.1",
             "group": "league",
             "name": "commonmark",
-            "version": "2.12.0",
-            "purl": "pkg:composer/league/commonmark@2.12.0",
+            "version": "2.12.1",
+            "purl": "pkg:composer/league/commonmark@2.12.1",
             "description": "Highly-extensible PHP Markdown parser which fully supports the CommonMark spec and GitHub-Flavored Markdown (GFM)",
             "licenses": [
                 {

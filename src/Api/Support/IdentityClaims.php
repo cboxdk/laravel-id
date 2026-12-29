@@ -11,6 +11,7 @@ use Cbox\Id\OAuthServer\Contracts\ClientOrganizations;
 use Cbox\Id\OAuthServer\Enums\ProtocolScope;
 use Cbox\Id\Organization\Contracts\Memberships;
 use Cbox\Id\Organization\Contracts\Organizations;
+use Cbox\Id\Organization\Enums\MembershipRole;
 use Cbox\Id\Organization\Enums\MembershipStatus;
 use Cbox\Id\Organization\Models\Membership;
 
@@ -39,6 +40,10 @@ use Cbox\Id\Organization\Models\Membership;
  *    shown ({@see ClientOrganizations}; every one by default), always with the bound
  *    organization, so it is behind a scope of its own. Present as an empty list when the
  *    person belongs to none: an absent claim would read as "not asked";
+ *  - `addable_organizations`: with `organizations`, for a person. The organizations the person
+ *    OWNS that this client is not shown, so the app can offer to bring one into its product.
+ *    Owners only, because only an owner may enroll an organization in a product. An empty
+ *    list when there are none, including for a client that is shown everything;
  *  - `feature_flags`: the `feature_flags` scope ({@see FeatureFlagClaim}).
  *
  * Everything is read when asked: the ID Token is a snapshot from the moment it was minted,
@@ -217,24 +222,41 @@ class IdentityClaims
         // The client's own view of them. The bound organization stays, whatever the host
         // says: the grant is for it, and a switcher that leaves it out cannot show where
         // the person is. A machine token's subject is its client and has no view.
-        if ($clientId !== null && $clientId !== $subjectId && $memberships->isNotEmpty()) {
-            $shown = $this->shown->shownTo($clientId, $subjectId, array_values($memberships->map(fn (Membership $m): string => $m->organization_id)->all()));
+        $person = $clientId !== null && $clientId !== $subjectId;
+        $addable = $memberships->take(0);
 
-            $memberships = $memberships
-                ->filter(fn (Membership $m): bool => $m->organization_id === $organizationId || in_array($m->organization_id, $shown, true))
+        if ($person && $memberships->isNotEmpty()) {
+            $shown = $this->shown->shownTo($clientId, $subjectId, array_values($memberships->map(fn (Membership $m): string => $m->organization_id)->all()));
+            $visible = fn (Membership $m): bool => $m->organization_id === $organizationId || in_array($m->organization_id, $shown, true);
+
+            $addable = $memberships
+                ->filter(fn (Membership $m): bool => ! $visible($m) && $m->role === MembershipRole::Owner)
                 ->values();
+            $memberships = $memberships->filter($visible)->values();
         }
 
-        if ($memberships->isEmpty()) {
-            return ['organizations' => []];
+        $claims = $person ? ['addable_organizations' => []] : [];
+
+        if ($memberships->isEmpty() && $addable->isEmpty()) {
+            return ['organizations' => [], ...$claims];
         }
 
         // One query for every name and slug.
         $organizations = $this->organizations->findMany(
-            $memberships->map(fn (Membership $m): string => $m->organization_id)->all()
+            $memberships->concat($addable)->map(fn (Membership $m): string => $m->organization_id)->all()
         );
 
-        return ['organizations' => $memberships
+        if ($person) {
+            $claims['addable_organizations'] = $addable
+                ->map(fn (Membership $m): ?array => isset($organizations[$m->organization_id])
+                    ? ['id' => $m->organization_id, 'name' => $organizations[$m->organization_id]->name, 'slug' => $organizations[$m->organization_id]->slug]
+                    : null)
+                ->filter()
+                ->values()
+                ->all();
+        }
+
+        return [...$claims, 'organizations' => $memberships
             ->map(fn (Membership $m): ?array => isset($organizations[$m->organization_id])
                 ? [
                     'id' => $m->organization_id,

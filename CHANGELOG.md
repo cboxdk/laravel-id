@@ -17,6 +17,12 @@ more trust than the wording it removes.
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-29
+
+### Added
+
+- `addable_organizations` claim, beside `organizations` under the same scope: the organizations the person owns that the client is not shown (`ClientOrganizations`). An app offers them as "use an organization you already have", and only an owner may enroll an organization in a product. `[]` for a client that is shown everything.
+
 ## [2.12.0] - 2026-12-28
 
 ### Added
