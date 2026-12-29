@@ -223,7 +223,7 @@ class IdentityClaims
         // says: the grant is for it, and a switcher that leaves it out cannot show where
         // the person is. A machine token's subject is its client and has no view.
         $person = $clientId !== null && $clientId !== $subjectId;
-        $addable = collect();
+        $addable = $memberships->take(0);
 
         if ($person && $memberships->isNotEmpty()) {
             $shown = $this->shown->shownTo($clientId, $subjectId, array_values($memberships->map(fn (Membership $m): string => $m->organization_id)->all()));
