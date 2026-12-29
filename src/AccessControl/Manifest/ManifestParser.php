@@ -7,6 +7,8 @@ namespace Cbox\Id\AccessControl\Manifest;
 use Cbox\Id\AccessControl\Exceptions\InvalidManifest;
 use Cbox\Id\Kernel\Presentation\ValueObjects\SourceMessage;
 use Cbox\Id\Migration\ValueObjects\LegacyLoginDeclaration;
+use Cbox\Id\OAuthServer\Exceptions\InvalidProtectedResource;
+use Cbox\Id\OAuthServer\ValueObjects\ProtectedResource;
 
 /**
  * Parses + validates a raw manifest document (already JSON-decoded to an array)
@@ -41,8 +43,65 @@ class ManifestParser
             // Throws on a half-declaration rather than ignoring it: an app that declared
             // something we refused should fail its deploy, not believe it is migrating
             // when it is not.
-            $legacyLogin !== null ? LegacyLoginDeclaration::fromArray($legacyLogin) : null
+            $legacyLogin !== null ? LegacyLoginDeclaration::fromArray($legacyLogin) : null,
+            ($data['resource'] ?? null) !== null ? $this->parseResource($data['resource']) : null,
         );
+    }
+
+    /**
+     * The app's API: `{ "identifier": "https://api.example.com", "scopes": [...], "name"?: "..." }`.
+     * Held to the rules a configured protected resource is held to, and refused whole when
+     * any part fails: a deploy whose scopes we dropped must fail, not ship tokens without them.
+     *
+     * @param  mixed  $raw
+     */
+    private function parseResource($raw): DeclaredResource
+    {
+        if (! is_array($raw)) {
+            throw $this->invalidResource('"resource" must be an object.');
+        }
+
+        $identifier = $raw['identifier'] ?? null;
+        if (! is_string($identifier) || ! str_starts_with($identifier, 'https://') || ! ProtectedResource::isServableIdentifier($identifier)) {
+            throw $this->invalidResource('"resource.identifier" must be an https URL without a query, fragment or credentials.');
+        }
+
+        $scopes = $raw['scopes'] ?? null;
+        if (! is_array($scopes) || $scopes === [] || ! array_is_list($scopes)) {
+            throw $this->invalidResource('"resource.scopes" must be a non-empty list.');
+        }
+        foreach ($scopes as $scope) {
+            if (! is_string($scope)) {
+                throw $this->invalidResource('"resource.scopes" must hold strings.');
+            }
+        }
+        /** @var list<string> $scopes */
+        if (count(array_unique($scopes)) !== count($scopes)) {
+            throw $this->invalidResource('"resource.scopes" lists a scope twice.');
+        }
+        sort($scopes);
+
+        $name = $raw['name'] ?? null;
+        if ($name !== null && (! is_string($name) || $name === '' || mb_strlen($name) > 120)) {
+            throw $this->invalidResource('"resource.name" must be a string of at most 120 characters.');
+        }
+
+        $resource = new DeclaredResource($identifier, $scopes, $name);
+
+        try {
+            // The scope-token and protocol-scope rules live on the value object Cbox ID
+            // serves; building it here refuses exactly what it would refuse later.
+            $resource->toProtectedResource();
+        } catch (InvalidProtectedResource $e) {
+            throw $this->invalidResource($e->getMessage());
+        }
+
+        return $resource;
+    }
+
+    private function invalidResource(string $reason): InvalidManifest
+    {
+        return InvalidManifest::make($reason)->withSourceMessage(new SourceMessage('Invalid app manifest: :reason', ['reason' => $reason]));
     }
 
     /**

@@ -7,6 +7,8 @@ namespace Cbox\Id\AccessControl;
 use Cbox\Id\AccessControl\Contracts\AppManifests;
 use Cbox\Id\AccessControl\Contracts\RoleDefinitions;
 use Cbox\Id\AccessControl\Enums\RoleSource;
+use Cbox\Id\AccessControl\Exceptions\InvalidManifest;
+use Cbox\Id\AccessControl\Manifest\DeclaredResource;
 use Cbox\Id\AccessControl\Manifest\Manifest;
 use Cbox\Id\AccessControl\Manifest\ManifestSyncResult;
 use Cbox\Id\AccessControl\Models\AppManifest;
@@ -18,9 +20,11 @@ use Cbox\Id\Kernel\Audit\ValueObjects\AuditEvent;
 use Cbox\Id\Kernel\Crypto\Contracts\SecretBox;
 use Cbox\Id\Kernel\Events\Contracts\EventBus;
 use Cbox\Id\Kernel\Events\ValueObjects\DomainEvent;
+use Cbox\Id\Kernel\Presentation\ValueObjects\SourceMessage;
 use Cbox\Id\Kernel\Tenancy\Contracts\EnvironmentContext;
 use Cbox\Id\Migration\Enums\LegacyLoginChange;
 use Cbox\Id\Migration\Models\LegacyLoginDeclarationRecord;
+use Cbox\Id\OAuthServer\Contracts\Apis;
 use Cbox\Id\OAuthServer\Models\Client;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -47,6 +51,18 @@ class ManifestSyncService implements AppManifests
         $checksum = $manifest->checksum();
         $existing = $this->current($clientId);
 
+        // Checked before anything is written, and before the unchanged short-cut, so a
+        // manifest naming somebody else's API fails the deploy every time, not once.
+        if ($manifest->resource !== null) {
+            $this->assertMayDeclare($clientId, $manifest->resource);
+        }
+
+        // Compared on its own, like the legacy login: the checksum is the catalog's.
+        // A manifest without `resource` leaves a declared one alone; an older SDK, or a
+        // rollback to one, must not strip every token of the API's scopes.
+        $previousResource = $existing?->declaredResource();
+        $resourceChanged = $manifest->resource !== null && ! $manifest->resource->sameAs($previousResource);
+
         // Unchanged manifest → cheap no-op; pull/push/SDK can call this freely.
         //
         // The checksum covers the CATALOG only — permissions and roles — because it is a
@@ -55,7 +71,7 @@ class ManifestSyncService implements AppManifests
         // declaration cannot be folded into it, and is compared on its own instead. Without
         // this, a manifest that changed ONLY where passwords go would look unchanged and be
         // skipped.
-        if ($existing !== null && $existing->checksum === $checksum && ! $this->legacyLoginChanged($manifest)) {
+        if ($existing !== null && $existing->checksum === $checksum && ! $this->legacyLoginChanged($manifest) && ! $resourceChanged) {
             return ManifestSyncResult::unchanged();
         }
 
@@ -71,7 +87,11 @@ class ManifestSyncService implements AppManifests
 
             AppManifest::query()->updateOrCreate(
                 ['client_id' => $clientId],
-                ['version' => $manifest->version, 'checksum' => $checksum, 'synced_at' => now()],
+                ['version' => $manifest->version, 'checksum' => $checksum, 'synced_at' => now()] + ($manifest->resource === null ? [] : [
+                    'resource_identifier' => $manifest->resource->identifier,
+                    'resource_scopes' => $manifest->resource->scopes,
+                    'resource_name' => $manifest->resource->name,
+                ]),
             );
 
             return new ManifestSyncResult(
@@ -105,6 +125,25 @@ class ManifestSyncService implements AppManifests
             ],
         ));
 
+        if ($resourceChanged && $manifest->resource !== null) {
+            // Its own entry: a scope removed here is removed from every token for the API,
+            // so the trail names what was added and what was taken away.
+            $before = $previousResource !== null && $previousResource->identifier === $manifest->resource->identifier ? $previousResource->scopes : [];
+            $this->audit->record(new AuditEvent(
+                action: 'app.resource_declared',
+                actorType: ActorType::System,
+                targetType: 'client',
+                targetId: $clientId,
+                context: [
+                    'resource' => $manifest->resource->identifier,
+                    'previous_resource' => $previousResource?->identifier,
+                    'scopes' => $manifest->resource->scopes,
+                    'added' => array_values(array_diff($manifest->resource->scopes, $before)),
+                    'removed' => array_values(array_diff($before, $manifest->resource->scopes)),
+                ],
+            ));
+        }
+
         if ($legacyLogin !== LegacyLoginChange::None) {
             // ITS OWN ENTRY, not a field on the sync above. "An app changed where the
             // passwords of everybody who has not migrated yet are sent" is the one thing
@@ -127,6 +166,60 @@ class ManifestSyncService implements AppManifests
         }
 
         return $result;
+    }
+
+    /**
+     * Whether this app may serve $resource. An app holding `apps.manifest` could otherwise
+     * name another product's API and hand tokens for it whatever scopes it likes, so:
+     *
+     *  - the first app to declare an identifier holds it in the environment;
+     *  - an API an operator registered in the console stays the operator's;
+     *  - the identifier's domain must be the domain of one of the app's redirect URIs
+     *    (`api.foderplan.app` for an app signing in at `foderplan.app`). A machine-only
+     *    client has none and declares no API.
+     *
+     * A resource the host configures (`cbox-id.oauth.protected_resources`) is not refused:
+     * the configured entry wins while it exists ({@see ManifestProtectedResources}), which is
+     * what lets an operator move a product from config to its manifest without a gap.
+     */
+    private function assertMayDeclare(string $clientId, DeclaredResource $resource): void
+    {
+        $refuse = static fn (string $reason): InvalidManifest => InvalidManifest::make($reason)
+            ->withSourceMessage(new SourceMessage('Invalid app manifest: :reason', ['reason' => $reason]));
+
+        $heldByAnother = AppManifest::query()
+            ->where('resource_identifier', $resource->identifier)
+            ->where('client_id', '!=', $clientId)
+            ->exists();
+
+        if ($heldByAnother) {
+            throw $refuse("resource \"{$resource->identifier}\" is declared by another app.");
+        }
+
+        if (app(Apis::class)->identifiedBy($resource->identifier) !== null) {
+            throw $refuse("resource \"{$resource->identifier}\" is an API registered in the console.");
+        }
+
+        $client = Client::query()->where('client_id', $clientId)->first();
+        $domain = self::domain(parse_url($resource->identifier, PHP_URL_HOST));
+
+        foreach ($client === null ? [] : $client->redirect_uris as $uri) {
+            if ($domain !== null && self::domain(parse_url($uri, PHP_URL_HOST)) === $domain) {
+                return;
+            }
+        }
+
+        throw $refuse("resource \"{$resource->identifier}\" is not on the domain of any of this app's redirect URIs.");
+    }
+
+    /** The last two labels of a host: `foderplan.app` for `api.foderplan.app`. */
+    private static function domain(mixed $host): ?string
+    {
+        if (! is_string($host) || $host === '') {
+            return null;
+        }
+
+        return implode('.', array_slice(explode('.', strtolower($host)), -2));
     }
 
     public function current(string $clientId): ?AppManifest

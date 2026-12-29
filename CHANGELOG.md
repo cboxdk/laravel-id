@@ -17,6 +17,12 @@ more trust than the wording it removes.
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-29
+
+### Added
+
+- An app's manifest may declare its API: `resource` with `identifier`, `scopes` and an optional `name`. It is served as a protected resource beside `cbox-id.oauth.protected_resources`, so the scopes a token for the API may carry come from the app's release instead of the host's config. The identifier must be https and on the domain of one of the app's redirect URIs; the first app to declare it holds it, and a registered API cannot be claimed. A configured entry with the same identifier wins while it exists. A manifest without `resource` leaves a declared one in place. Changes are audited as `app.resource_declared`. Migration: `app_manifests.resource_identifier`, `resource_scopes`, `resource_name`.
+
 ## [2.13.0] - 2026-12-29
 
 ### Added

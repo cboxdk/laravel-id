@@ -143,6 +143,39 @@ more than config. A declared resource is then:
   scope a registered API owns either: the key is dropped at registration and at the
   token endpoint, so its token is never audienced to the API.
 
+### Resources an app declares in its manifest
+
+An app whose API ships with the app, not with the host, declares it in its manifest
+(`POST /api/v1/apps/manifest`, or the pulled document) beside its roles:
+
+```json
+{
+  "version": "…",
+  "permissions": [],
+  "roles": [],
+  "resource": {
+    "identifier": "https://api.example.com",
+    "name": "Example",
+    "scopes": ["example:orders:read", "example:orders:write"]
+  }
+}
+```
+
+It is served exactly like a configured entry with those three keys: closed to
+self-registered clients and naming no app's catalog. The scopes are the complete list a
+token for the API may carry, so a scope the app adds reaches tokens with the app's own
+release. The rules:
+
+- `identifier` is an https URL on the domain of one of the app's redirect URIs
+  (`api.example.com` for an app that signs in at `example.com`);
+- the first app to declare an identifier holds it; another app's manifest naming it, or
+  one naming a registered API, is refused whole (`invalid_manifest`);
+- a configured entry with the same identifier wins while it exists, so an operator moves a
+  resource from config to the manifest by publishing first and removing the entry after;
+- a manifest without `resource` leaves a declared one in place, so an older SDK cannot
+  strip a live API of its scopes. Every change is audited as `app.resource_declared`, with
+  the scopes added and removed.
+
 A self-registered client may also never name a resource that is none of these — not an
 API, not declared, not the issuer. Operator clients keep the RFC 8707 pass-through (any
 absolute URI becomes `aud`) unless `oauth.resource_indicators.unknown_resources` is
