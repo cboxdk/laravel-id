@@ -154,6 +154,34 @@ it('shows the app only the organizations the host gives it, and always the bound
     expect($listed($signedIn))->toBe(collect([$this->home->id, $family])->sort()->values()->all());
 });
 
+it('offers the organizations the person owns that the app is not shown, and only those they own', function (): void {
+    $family = $this->family->id;
+    $club = $this->makeOrganization('Club');
+    app(Memberships::class)->add($club->id, 'bob', MembershipRole::Admin);
+    app()->instance(ClientOrganizations::class, new class($family) implements ClientOrganizations
+    {
+        public function __construct(private readonly string $family) {}
+
+        public function shownTo(string $clientId, string $subjectId, array $organizationIds): array
+        {
+            return array_values(array_intersect($organizationIds, [$this->family]));
+        }
+    });
+
+    $signedIn = upgradeSignIn($this, $this->client, $this->home->id, ['openid', 'offline_access', 'organizations']);
+    $claims = $this->withToken($signedIn->json('access_token'))->getJson('/oauth/userinfo')->assertOk();
+
+    // Company: owned and not shown. Not Home (bound), not Family (shown), not Club (only an admin there).
+    expect(collect($claims->json('addable_organizations'))->pluck('id')->all())->toBe([$this->company->id])
+        ->and($claims->json('addable_organizations.0.name'))->toBe('Company');
+});
+
+it('offers nothing to add when the app is shown every organization', function (): void {
+    $signedIn = upgradeSignIn($this, $this->client, $this->home->id, ['openid', 'offline_access', 'organizations']);
+
+    expect($this->withToken($signedIn->json('access_token'))->getJson('/oauth/userinfo')->assertOk()->json('addable_organizations'))->toBe([]);
+});
+
 it('shows every organization by default', function (): void {
     $signedIn = upgradeSignIn($this, $this->client, $this->home->id, ['openid', 'offline_access', 'organizations']);
 
