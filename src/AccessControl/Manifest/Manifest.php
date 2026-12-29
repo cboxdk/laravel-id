@@ -31,6 +31,12 @@ readonly class Manifest
          * pastes into a console and a secret somebody pastes into an env file.
          */
         public ?LegacyLoginDeclaration $legacyLogin = null,
+        /**
+         * The API this app serves and the scopes a token for it may carry (cbox-id ADR 0004).
+         * Outside {@see checksum()} for the same reason as the legacy login: the checksum is
+         * a cross-SDK contract over the catalog, so the sync compares this on its own.
+         */
+        public ?DeclaredResource $resource = null,
     ) {}
 
     /**

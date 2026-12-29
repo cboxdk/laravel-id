@@ -20,6 +20,7 @@ use Cbox\Id\Identity\Contracts\ErasureSteps;
 use Cbox\Id\Kernel\Crypto\Contracts\SealedColumns;
 use Cbox\Id\Kernel\Crypto\ValueObjects\SealedColumn;
 use Cbox\Id\Kernel\Events\EventDelivered;
+use Cbox\Id\OAuthServer\Contracts\ProtectedResources;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Facades\Event;
@@ -69,6 +70,10 @@ class AccessControlServiceProvider extends ServiceProvider
         $this->app->singleton(RoleDefinitions::class, ManifestRoleDefinitions::class);
         $this->app->singleton(ManifestFetcher::class, HttpManifestFetcher::class);
         $this->app->singleton(GroupRoleMappings::class, DatabaseGroupRoleMappings::class);
+
+        // The APIs apps declare in their manifests are served beside the configured ones
+        // (cbox-id ADR 0004). Builtin driver only: the declarations live in its tables.
+        $this->app->extend(ProtectedResources::class, static fn (ProtectedResources $configured): ProtectedResources => new ManifestProtectedResources($configured));
     }
 
     public function boot(): void
