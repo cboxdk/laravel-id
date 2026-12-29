@@ -53,6 +53,6 @@ class AppManifest extends Model implements EnvironmentOwned
             return null;
         }
 
-        return new DeclaredResource($this->resource_identifier, array_values($this->resource_scopes), $this->resource_name);
+        return new DeclaredResource($this->resource_identifier, $this->resource_scopes, $this->resource_name);
     }
 }

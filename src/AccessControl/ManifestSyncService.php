@@ -61,7 +61,7 @@ class ManifestSyncService implements AppManifests
         // A manifest without `resource` leaves a declared one alone; an older SDK, or a
         // rollback to one, must not strip every token of the API's scopes.
         $previousResource = $existing?->declaredResource();
-        $resourceChanged = $manifest->resource !== null && ! $manifest->resource->sameAs($previousResource);
+        $changedResource = $manifest->resource !== null && ! $manifest->resource->sameAs($previousResource) ? $manifest->resource : null;
 
         // Unchanged manifest → cheap no-op; pull/push/SDK can call this freely.
         //
@@ -71,7 +71,7 @@ class ManifestSyncService implements AppManifests
         // declaration cannot be folded into it, and is compared on its own instead. Without
         // this, a manifest that changed ONLY where passwords go would look unchanged and be
         // skipped.
-        if ($existing !== null && $existing->checksum === $checksum && ! $this->legacyLoginChanged($manifest) && ! $resourceChanged) {
+        if ($existing !== null && $existing->checksum === $checksum && ! $this->legacyLoginChanged($manifest) && $changedResource === null) {
             return ManifestSyncResult::unchanged();
         }
 
@@ -125,21 +125,21 @@ class ManifestSyncService implements AppManifests
             ],
         ));
 
-        if ($resourceChanged && $manifest->resource !== null) {
+        if ($changedResource !== null) {
             // Its own entry: a scope removed here is removed from every token for the API,
             // so the trail names what was added and what was taken away.
-            $before = $previousResource !== null && $previousResource->identifier === $manifest->resource->identifier ? $previousResource->scopes : [];
+            $before = $previousResource !== null && $previousResource->identifier === $changedResource->identifier ? $previousResource->scopes : [];
             $this->audit->record(new AuditEvent(
                 action: 'app.resource_declared',
                 actorType: ActorType::System,
                 targetType: 'client',
                 targetId: $clientId,
                 context: [
-                    'resource' => $manifest->resource->identifier,
+                    'resource' => $changedResource->identifier,
                     'previous_resource' => $previousResource?->identifier,
-                    'scopes' => $manifest->resource->scopes,
-                    'added' => array_values(array_diff($manifest->resource->scopes, $before)),
-                    'removed' => array_values(array_diff($before, $manifest->resource->scopes)),
+                    'scopes' => $changedResource->scopes,
+                    'added' => array_values(array_diff($changedResource->scopes, $before)),
+                    'removed' => array_values(array_diff($before, $changedResource->scopes)),
                 ],
             ));
         }
