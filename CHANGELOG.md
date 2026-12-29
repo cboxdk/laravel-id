@@ -17,6 +17,8 @@ more trust than the wording it removes.
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-28
+
 ### Added
 
 - Scope upgrade on refresh for first-party apps. With `cbox-id.oauth.refresh_scope_upgrade.enabled` on, `grant_type=refresh_token` accepts `scope`, and a scope the grant lacks is added when the client is first-party, platform-owned and registered for it, and the grant has a person behind it. Scopes the grant holds change nothing. Refusals (`invalid_scope`) never consume the presented token. Advertised as `refresh_token_scope_upgrade_supported`. The new optional contract `ScopeUpgradingRefreshTokens` leaves existing `RefreshTokens` implementations valid.
