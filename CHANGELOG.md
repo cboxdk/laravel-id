@@ -17,6 +17,12 @@ more trust than the wording it removes.
 
 ## [Unreleased]
 
+## [2.14.1] - 2027-01-02
+
+### Fixed
+
+- The `organizations` and `addable_organizations` claims no longer list an organization that is suspended or deleted. Sign-in refuses such an organization (`access_denied`), so an app that listed it offered a switch that always ended in a failed login.
+
 ## [2.14.0] - 2026-12-29
 
 ### Added

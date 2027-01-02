@@ -11,6 +11,7 @@ use Cbox\Id\OAuthServer\Enums\ClientType;
 use Cbox\Id\OAuthServer\Models\Client;
 use Cbox\Id\Organization\Contracts\Memberships;
 use Cbox\Id\Organization\Enums\MembershipRole;
+use Cbox\Id\Organization\Enums\OrganizationStatus;
 use Firebase\JWT\JWT;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
@@ -188,4 +189,31 @@ it('shows every organization by default', function (): void {
     $organizations = $this->withToken($signedIn->json('access_token'))->getJson('/oauth/userinfo')->assertOk()->json('organizations');
 
     expect($organizations)->toHaveCount(3);
+});
+
+it('lists no organization that sign-in refuses: a suspended or deleted one is neither shown nor offered', function (): void {
+    $family = $this->family->id;
+    $this->company->forceFill(['status' => OrganizationStatus::Suspended])->save();
+    $old = $this->makeOrganization('Old');
+    app(Memberships::class)->add($old->id, 'bob', MembershipRole::Owner);
+    $old->forceFill(['status' => OrganizationStatus::Deleted])->save();
+    $gone = $this->makeOrganization('Gone');
+    app(Memberships::class)->add($gone->id, 'bob', MembershipRole::Owner);
+    $gone->forceFill(['status' => OrganizationStatus::Suspended])->save();
+    app()->instance(ClientOrganizations::class, new class($family, $gone->id) implements ClientOrganizations
+    {
+        public function __construct(private readonly string $family, private readonly string $gone) {}
+
+        public function shownTo(string $clientId, string $subjectId, array $organizationIds): array
+        {
+            return array_values(array_intersect($organizationIds, [$this->family, $this->gone]));
+        }
+    });
+
+    $signedIn = upgradeSignIn($this, $this->client, $this->home->id, ['openid', 'offline_access', 'organizations']);
+    $claims = $this->withToken($signedIn->json('access_token'))->getJson('/oauth/userinfo')->assertOk();
+
+    // Company (suspended) and Old (deleted) are owned and not shown, yet not offered; Gone is shown, yet suspended.
+    expect(collect($claims->json('organizations'))->pluck('id')->sort()->values()->all())->toBe(collect([$this->home->id, $family])->sort()->values()->all())
+        ->and($claims->json('addable_organizations'))->toBe([]);
 });

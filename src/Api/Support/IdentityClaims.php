@@ -219,6 +219,17 @@ class IdentityClaims
             ->filter(fn (Membership $m): bool => $m->status === MembershipStatus::Active)
             ->values();
 
+        // One query for every name and slug. An organization that is suspended or deleted is
+        // left out as sign-in refuses it: listed, the app offers a switch that ends in
+        // access_denied (Minder and Foderplan, »Test«, 2026-12-28 and 2027-01-02).
+        $organizations = $this->organizations->findMany(
+            $memberships->map(fn (Membership $m): string => $m->organization_id)->all()
+        );
+        $memberships = $memberships
+            ->filter(fn (Membership $m): bool => isset($organizations[$m->organization_id])
+                && ! $organizations[$m->organization_id]->status->revokesAccess())
+            ->values();
+
         // The client's own view of them. The bound organization stays, whatever the host
         // says: the grant is for it, and a switcher that leaves it out cannot show where
         // the person is. A machine token's subject is its client and has no view.
@@ -240,11 +251,6 @@ class IdentityClaims
         if ($memberships->isEmpty() && $addable->isEmpty()) {
             return ['organizations' => [], ...$claims];
         }
-
-        // One query for every name and slug.
-        $organizations = $this->organizations->findMany(
-            $memberships->concat($addable)->map(fn (Membership $m): string => $m->organization_id)->all()
-        );
 
         if ($person) {
             $claims['addable_organizations'] = $addable
